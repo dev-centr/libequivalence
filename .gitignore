@@ -8,3 +8,4 @@ __dummy.html
 *.lib
 *.exe
 *.pdb
+!/README.md
