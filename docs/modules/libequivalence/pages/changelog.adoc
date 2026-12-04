@@ -1,0 +1,6 @@
+= Changelog
+:navtitle: Changelog
+
+== 2026-12-04
+
+`loadRules` reads KDL 2 and JSON5 (including strict JSON) beside SDL. `findMigrationPath` walks all four extensions and reads `aliases` from each. One edge keeps a single file.

@@ -5,7 +5,7 @@ import std.path;
 import std.algorithm;
 import std.container;
 import std.array;
-import sdlang;
+public import equivalence.rulesfile;
 
 /**
  * Find a migration path between two versions
@@ -19,30 +19,30 @@ string[] findMigrationPath(string rulesDir, string fromVer, string toVer) {
 
     if (!exists(rulesDir)) return [];
 
-    foreach (DirEntry entry; dirEntries(rulesDir, SpanMode.depth)) {
-        if (entry.isFile && entry.name.endsWith(".sdl")) {
-            auto base = baseName(entry.name, ".sdl");
-            auto parts = base.split("-");
-            if (parts.length == 2) {
-                graph[parts[0]] ~= Edge(parts[1], entry.name.idup);
-                
-                try {
-                    Tag root = parseFile(entry.name);
-                    foreach (tag; root.tags) {
-                        if (tag.name == "ruleset" || tag.name == "rule") {
-                            foreach (sub; tag.tags) {
-                                if (sub.name == "aliases") {
-                                    foreach (val; sub.values) {
-                                        string aliasVer = val.get!string;
-                                        graph[aliasVer] ~= Edge(parts[1], entry.name.idup);
-                                        graph[parts[0]] ~= Edge(aliasVer, entry.name.idup);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } catch (Exception e) {}
+    void addEdge(string from, string to, string file) {
+        if (auto existing = from in graph) {
+            foreach (ref e; *existing) {
+                if (e.to == to) {
+                    if (ruleFileRank(file) < ruleFileRank(e.file))
+                        e.file = file.idup;
+                    return;
+                }
             }
+        }
+        graph[from] ~= Edge(to, file.idup);
+    }
+
+    foreach (DirEntry entry; dirEntries(rulesDir, SpanMode.depth)) {
+        if (!entry.isFile || !isRuleFile(entry.name))
+            continue;
+        auto base = stripRuleExt(baseName(entry.name));
+        auto parts = base.split("-");
+        if (parts.length != 2)
+            continue;
+        addEdge(parts[0], parts[1], entry.name);
+        foreach (aliasVer; readEdgeAliases(entry.name)) {
+            addEdge(aliasVer, parts[1], entry.name);
+            addEdge(parts[0], aliasVer, entry.name);
         }
     }
 

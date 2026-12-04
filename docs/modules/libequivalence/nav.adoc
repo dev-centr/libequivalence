@@ -1,2 +1,3 @@
 .libequivalence
 * xref:index.adoc[Overview]
+* xref:changelog.adoc[Changelog]
