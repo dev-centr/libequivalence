@@ -6,6 +6,7 @@ import std.algorithm;
 import std.array;
 import std.conv;
 import std.string;
+import kdl;
 import sdlang;
 import equivalence.path : resolveIntent;
 
@@ -272,16 +273,155 @@ private CliInstallMethod pickOne(CliInstallMethod[] methods, string context, boo
     return CliInstallMethod.init;
 }
 
+private string kdlValueStr(const KdlValue v) {
+    if (v.kind == KdlValueKind.null_) return "";
+    return v.toString();
+}
+
+private string kdlStr(const KdlNode n, string name) {
+    if (auto p = n.property(name))
+        return kdlValueStr(p.value);
+    auto x = n.child(name);
+    if (x is null || x.arguments.length == 0) return "";
+    return kdlValueStr(x.arguments[0]);
+}
+
+private string[] kdlStrings(const KdlNode n, string name) {
+    string[] r;
+    foreach (child; n.childrenNamed(name)) {
+        foreach (v; child.arguments) {
+            auto s = kdlValueStr(v);
+            if (s.length) r ~= s;
+        }
+    }
+    return r;
+}
+
+private bool kdlHasField(const KdlNode n, string name) {
+    return n.property(name) !is null || n.child(name) !is null;
+}
+
+private bool kdlBool(const KdlNode n, string name, bool defaultVal) {
+    if (auto p = n.property(name)) {
+        if (p.value.kind == KdlValueKind.bool_) return p.value.asBool;
+        auto s = kdlValueStr(p.value).toLower;
+        if (s == "true" || s == "1" || s == "yes") return true;
+        if (s == "false" || s == "0" || s == "no") return false;
+        return defaultVal;
+    }
+    auto x = n.child(name);
+    if (x is null || x.arguments.length == 0) return defaultVal;
+    if (x.arguments[0].kind == KdlValueKind.bool_) return x.arguments[0].asBool;
+    auto s = kdlValueStr(x.arguments[0]).toLower;
+    if (s == "true" || s == "1" || s == "yes") return true;
+    if (s == "false" || s == "0" || s == "no") return false;
+    return defaultVal;
+}
+
+private const(KdlNode)* kdlFindCatalogRoot(ref const KdlDocument doc) {
+    return doc.node("cliToolsCatalog");
+}
+
+private const(KdlNode)* kdlFindToolsNode(ref const KdlDocument doc) {
+    if (auto toolsNode = doc.node("tools"))
+        return toolsNode;
+    if (auto cat = doc.node("cliToolsCatalog"))
+        return cat.child("tools");
+    return null;
+}
+
+private CatalogContext[] loadCatalogContextsFromKdl(ref const KdlDocument doc) {
+    CatalogContext[] outArr;
+    auto cat = kdlFindCatalogRoot(doc);
+    const(KdlNode)* wrap = cat !is null ? cat.child("contexts") : doc.node("contexts");
+    if (wrap is null) return outArr;
+    foreach (ref ctxNode; wrap.children) {
+        if (ctxNode.name != "context") continue;
+        CatalogContext c;
+        c.id = kdlStr(ctxNode, "id");
+        c.family = kdlStr(ctxNode, "family");
+        c.packageManager = kdlStr(ctxNode, "packageManager");
+        c.format = kdlStr(ctxNode, "format");
+        if (c.format.length == 0)
+            c.format = inferFormat(c.id, c.packageManager);
+        c.mutableInstall = kdlBool(ctxNode, "mutable", true);
+        c.inherits = kdlStr(ctxNode, "inherits");
+        outArr ~= c;
+    }
+    return outArr;
+}
+
+private void fillMethodFromKdl(ref CliInstallMethod m, ref const KdlNode methodNode, ref const KdlNode toolNode, CatalogContext[] ctxs) {
+    m.context = kdlStr(methodNode, "context");
+    auto cmds = kdlStrings(methodNode, "command");
+    if (cmds.length > 1) {
+        m.argv = cmds;
+        m.command = cmds.join(" ");
+    } else if (cmds.length == 1) {
+        m.command = cmds[0];
+    }
+    m.interactive = kdlBool(methodNode, "interactive", true);
+    m.fallback = kdlBool(methodNode, "fallback", false);
+    m.auditNote = kdlStr(methodNode, "auditNote");
+    m.verifyCommand = kdlStr(toolNode, "verifyCommand");
+    m.runtime = kdlStr(methodNode, "runtime");
+    if (m.runtime.length == 0) m.runtime = "argv";
+    m.expand = kdlStrings(methodNode, "expand");
+    auto ctx = contextById(ctxs, m.context);
+    m.family = ctx.family;
+    m.packageManager = ctx.packageManager;
+    m.format = kdlStr(methodNode, "format");
+    if (m.format.length == 0)
+        m.format = ctx.format.length ? ctx.format : inferFormat(m.context, ctx.packageManager);
+    if (!kdlHasField(methodNode, "mutable") && ctx.id.length)
+        m.mutableInstall = ctx.mutableInstall;
+    else
+        m.mutableInstall = kdlBool(methodNode, "mutable", true);
+}
+
+private CliInstallMethod[] loadToolMethodsFromKdl(ref const KdlDocument doc, string toolId) {
+    auto toolsNode = kdlFindToolsNode(doc);
+    if (toolsNode is null) return [];
+    auto ctxs = loadCatalogContextsFromKdl(doc);
+    const(KdlNode)* matchedTool;
+    foreach (ref toolNode; toolsNode.children) {
+        if (toolNode.name == "tool" && kdlStr(toolNode, "id") == toolId) {
+            matchedTool = &toolNode;
+            break;
+        }
+    }
+    if (matchedTool is null) return [];
+    auto installNode = matchedTool.child("install");
+    if (installNode is null) return [];
+    CliInstallMethod[] methods;
+    foreach (ref methodNode; installNode.children) {
+        if (methodNode.name != "method") continue;
+        CliInstallMethod m;
+        m.toolId = toolId;
+        fillMethodFromKdl(m, methodNode, *matchedTool, ctxs);
+        methods ~= m;
+    }
+    return methods;
+}
+
+private CliInstallMethod[] loadToolMethodsAny(string catalogPath, string toolId) {
+    if (extension(catalogPath).toLower == ".sdl") {
+        Tag root = parseFile(catalogPath);
+        return loadToolMethods(root, toolId);
+    }
+    auto doc = parseKdl(readText(catalogPath), KdlVersion.auto_);
+    return loadToolMethodsFromKdl(doc, toolId);
+}
+
 /**
- * Load catalog/tools.sdl and resolve install method for toolId + context.
+ * Load catalog/tools.kdl (or .sdl) and resolve install method for toolId + context.
  * Accepts either a bare `tools { ... }` root or `cliToolsCatalog { tools { ... } }`.
  * Falls back to default/curl-script or npm-global methods marked fallback.
  */
 CliInstallMethod resolveCliInstall(string catalogPath, string context, string toolId, bool preferImmutable = true) {
     if (!exists(catalogPath))
         return CliInstallMethod.init;
-    Tag root = parseFile(catalogPath);
-    return pickOne(loadToolMethods(root, toolId), context, preferImmutable);
+    return pickOne(loadToolMethodsAny(catalogPath, toolId), context, preferImmutable);
 }
 
 bool familyMatches(string hostFamily, string methodFamily, string context) {
@@ -320,8 +460,7 @@ private bool methodFitsHost(CliInstallMethod m, HostCaps host) {
 CliInstallMethod[] listCliInstalls(string catalogPath, string toolId, HostCaps host) {
     if (!exists(catalogPath))
         return [];
-    Tag root = parseFile(catalogPath);
-    auto methods = loadToolMethods(root, toolId);
+    auto methods = loadToolMethodsAny(catalogPath, toolId);
     CliInstallMethod[] fitted;
     foreach (m; methods) {
         if (methodFitsHost(m, host))
@@ -346,6 +485,33 @@ CliInstallMethod resolveCliInstallFromRulesDir(string rulesDir, string context, 
 
     if (files.length == 0)
         return CliInstallMethod.init;
+
+    if (extension(files[0]).toLower != ".sdl") {
+        auto doc = parseKdl(readText(files[0]), KdlVersion.auto_);
+        CliInstallMethod m;
+        m.toolId = toolId;
+        m.context = context;
+        foreach (ref node; doc.nodes) {
+            if (node.name != "tool") continue;
+            auto cmds = kdlStrings(node, "command");
+            if (cmds.length > 1) {
+                m.argv = cmds;
+                m.command = cmds.join(" ");
+            } else if (cmds.length == 1) {
+                m.command = cmds[0];
+            }
+            m.interactive = kdlBool(node, "interactive", true);
+            m.mutableInstall = kdlBool(node, "mutable", true);
+            m.fallback = kdlBool(node, "fallback", false);
+            m.auditNote = kdlStr(node, "auditNote");
+            m.verifyCommand = kdlStr(node, "verify");
+            m.runtime = kdlStr(node, "runtime");
+            if (m.runtime.length == 0) m.runtime = "argv";
+            m.format = kdlStr(node, "format");
+            if (m.format.length == 0) m.format = inferFormat(context);
+        }
+        return m;
+    }
 
     Tag root = parseFile(files[0]);
     CliInstallMethod m;
@@ -460,4 +626,58 @@ SDL";
     auto onlyWinget = listCliInstalls(p, "gh", winCaps);
     assert(onlyWinget.length == 1);
     assert(onlyWinget[0].format == "winget");
+}
+
+unittest {
+    auto kdlSrc = q"KDL
+cliToolsCatalog {
+    contexts {
+        context {
+            id "windows/winget"
+            family "windows"
+            packageManager "winget"
+            format "winget"
+            mutable #true
+        }
+        context {
+            id "linux/nix/default"
+            family "linux"
+            packageManager "nix"
+            format "nix"
+            mutable #false
+        }
+    }
+    tools {
+        tool {
+            id "gh"
+            verifyCommand "gh --version"
+            install {
+                method {
+                    context "windows/winget"
+                    command "winget" "install" "--id" "GitHub.cli"
+                }
+                method {
+                    context "linux/nix/default"
+                    command "nix profile install nixpkgs#gh"
+                    mutable #false
+                }
+            }
+        }
+    }
+}
+KDL";
+    import std.file : tempDir, write, remove;
+    auto kp = buildPath(tempDir(), "libequivalence-cli-test.kdl");
+    write(kp, kdlSrc);
+    scope (exit)
+        if (exists(kp)) remove(kp);
+
+    auto win = resolveCliInstall(kp, "windows/winget", "gh");
+    assert(win.command.length);
+    assert(win.format == "winget");
+    assert(win.argv.length >= 3);
+
+    auto nix = resolveCliInstall(kp, "linux/nix/default", "gh");
+    assert(nix.format == "nix");
+    assert(!nix.mutableInstall);
 }

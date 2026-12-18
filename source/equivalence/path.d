@@ -86,24 +86,33 @@ string[] findMigrationPath(string rulesDir, string fromVer, string toVer) {
 /**
  * Resolve a filesystem intent for a specific context
  */
+private string findIntentFile(string dir, string intent) {
+    foreach (ext; [".kdl", ".json5", ".json", ".sdl"]) {
+        string candidate = buildPath(dir, intent ~ ext);
+        if (exists(candidate))
+            return candidate.idup;
+    }
+    return null;
+}
+
 string[] resolveIntent(string rulesDir, string toContext, string intent) {
     string[] contextPath = toContext.split("/");
     string[] bestFiles;
-    string globalIntentPath = buildPath(rulesDir, intent ~ ".sdl");
-    string defaultGlobalPath = buildPath(rulesDir, "default", intent ~ ".sdl");
-    
+    string globalIntentPath = findIntentFile(rulesDir, intent);
+    string defaultGlobalPath = findIntentFile(buildPath(rulesDir, "default"), intent);
+
     string currentDir = rulesDir;
     foreach (part; contextPath) {
         currentDir = buildPath(currentDir, part);
-        string specific = buildPath(currentDir, intent ~ ".sdl");
-        string def = buildPath(currentDir, "default", intent ~ ".sdl");
-        if (exists(specific)) bestFiles = [specific.idup];
-        else if (exists(def)) bestFiles = [def.idup];
+        string specific = findIntentFile(currentDir, intent);
+        string def = findIntentFile(buildPath(currentDir, "default"), intent);
+        if (specific.length) bestFiles = [specific];
+        else if (def.length) bestFiles = [def];
     }
-    
+
     if (bestFiles.length == 0) {
-        if (exists(globalIntentPath)) return [globalIntentPath.idup];
-        if (exists(defaultGlobalPath)) return [defaultGlobalPath.idup];
+        if (globalIntentPath.length) return [globalIntentPath];
+        if (defaultGlobalPath.length) return [defaultGlobalPath];
     }
     return bestFiles;
 }
