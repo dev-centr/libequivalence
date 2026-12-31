@@ -1,7 +1,11 @@
 = libequivalence Developer Guide
 :navtitle: D Library Integration
+:page-aliases: home::tools/libequivalence.adoc
 
 `libequivalence` is the core D programming library that parses adaptation rules and evaluates code-transform pathways. It powers the official CLI compiler, but is also available as a standalone D dependency for custom tool builders.
+
+Repository::
+https://github.com/dev-centr/libequivalence
 
 Edge files are `{from}-{to}.kdl`, `.json5`, `.json`, or `.sdl`. When two files name the same edge, KDL wins, then JSON5, then JSON, then SDL. See xref:changelog.adoc[Changelog].
 
